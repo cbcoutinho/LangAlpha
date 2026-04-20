@@ -61,6 +61,21 @@ class SecurityConfig(BaseModel):
     )
 
 
+class MCPOAuthConfig(BaseModel):
+    """OAuth 2.1 authorization-code settings for an MCP server.
+
+    Secrets are resolved from env vars at runtime — never inline them in YAML.
+    The authorization server is normally discovered from the protected-resource
+    metadata (RFC 9728) returned on the 401 `WWW-Authenticate` header; set
+    ``issuer_url`` only to short-circuit that lookup.
+    """
+
+    client_id_env: str
+    client_secret_env: str
+    scopes: list[str] = Field(default_factory=list)
+    issuer_url: str | None = None
+
+
 class MCPServerConfig(BaseModel):
     """Configuration for a single MCP server."""
 
@@ -74,6 +89,7 @@ class MCPServerConfig(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     url: str | None = None  # For SSE/HTTP transports
     tool_exposure_mode: Literal["summary", "detailed"] | None = None  # Per-server override
+    oauth: MCPOAuthConfig | None = None
 
 
 class MCPConfig(BaseModel):

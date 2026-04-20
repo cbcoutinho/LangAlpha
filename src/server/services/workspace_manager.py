@@ -368,6 +368,16 @@ class WorkspaceManager:
         # Pass sandbox directly: session may not be in self._sessions yet.
         tasks.append(_timed("vault", self.push_vault_secrets(workspace_id, sandbox=sandbox)))
 
+        # MCP OAuth bearer tokens — write per-user access tokens into a
+        # JSON file the generated mcp_client reads before each HTTP call.
+        from src.server.services.mcp_oauth import sync_sandbox_tokens
+        tasks.append(
+            _timed(
+                "mcp_tokens",
+                sync_sandbox_tokens(user_id, self.config.mcp.servers, sandbox),
+            )
+        )
+
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for result in results:
             if isinstance(result, Exception):
@@ -895,7 +905,10 @@ class WorkspaceManager:
                     if not session._initialized:
                         sandbox_id = workspace.get("sandbox_id")
                         try:
-                            await session.initialize(sandbox_id=sandbox_id)
+                            await session.initialize(
+                                sandbox_id=sandbox_id,
+                                user_id=workspace_user_id,
+                            )
                         except SandboxGoneError as e:
                             SessionManager.remove_session(workspace_id)
                             logger.warning(
@@ -1013,7 +1026,10 @@ class WorkspaceManager:
                                     core_config = self.config.to_core_config()
                                     session = SessionManager.get_session(workspace_id, core_config)
                                     if not session._initialized:
-                                        await session.initialize(sandbox_id=sandbox_id)
+                                        await session.initialize(
+                                            sandbox_id=sandbox_id,
+                                            user_id=workspace_user_id,
+                                        )
                                         await self._sync_sandbox_assets(
                                             workspace_id,
                                             workspace_user_id,
@@ -1183,13 +1199,17 @@ class WorkspaceManager:
             # Try to reconnect to existing sandbox
             try:
                 if lazy_init:
-                    await session.initialize_lazy(sandbox_id=sandbox_id)
+                    await session.initialize_lazy(
+                        sandbox_id=sandbox_id, user_id=user_id
+                    )
                     self._pending_lazy_sync.add(workspace_id)
                     logger.debug(
                         f"Session lazy-initialized for workspace {workspace_id}"
                     )
                 else:
-                    await session.initialize(sandbox_id=sandbox_id)
+                    await session.initialize(
+                        sandbox_id=sandbox_id, user_id=user_id
+                    )
                     logger.debug(f"Session initialized for workspace {workspace_id}")
             except SandboxGoneError as e:
                 sandbox_gone = True

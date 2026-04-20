@@ -2197,10 +2197,12 @@ except OSError as e:
         except Exception:
             pass  # docs dir may not exist yet on fresh sandbox
 
+        from ..tool_generator import server_module_name
+
         for server_name, tools in tools_by_server.items():
             # Generate Python module
             module_code = self.tool_generator.generate_tool_module(server_name, tools)
-            module_path = f"{work_dir}/tools/{server_name}.py"
+            module_path = f"{work_dir}/tools/{server_module_name(server_name)}.py"
             uploads.append(
                 (
                     module_code.encode("utf-8"),

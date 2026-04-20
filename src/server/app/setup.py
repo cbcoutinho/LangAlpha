@@ -481,6 +481,7 @@ from src.server.app.api_keys import router as api_keys_router
 from src.server.app.automations import router as automations_router
 from src.server.app.insights import router as insights_router
 from src.server.app.oauth import router as oauth_router
+from src.server.app.mcp_oauth import router as mcp_oauth_router
 from src.server.app.public import router as public_router
 from src.server.app.skills import router as skills_router
 from src.server.app.vault import router as vault_router
@@ -538,6 +539,7 @@ app.include_router(
 )  # /api/v1/automations/* - Scheduled automation triggers
 app.include_router(insights_router)  # /api/v1/insights/* - AI market insights
 app.include_router(oauth_router)  # /api/v1/oauth/* - OAuth provider connections (Codex)
+app.include_router(mcp_oauth_router)  # /api/v1/mcp/* + /api/v1/oauth/mcp/* - OAuth-gated MCP servers
 app.include_router(
     public_router
 )  # /api/v1/public/* - Public shared thread access (no auth)

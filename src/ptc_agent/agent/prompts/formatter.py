@@ -7,6 +7,8 @@ and are kept in Python rather than templates.
 import structlog
 from typing import Any
 
+from ptc_agent.core.tool_generator import server_module_name
+
 logger = structlog.get_logger(__name__)
 
 TOOL_SUMMARY_TEMPLATE = """
@@ -113,9 +115,9 @@ def _format_server_brief(server_name: str, tools: list, config: Any) -> list:
     if config and config.instruction:
         lines.append(f"  Instructions: {config.instruction}")
 
-    lines.append(f"  - Module: tools/{server_name}.py")
+    lines.append(f"  - Module: tools/{server_module_name(server_name)}.py")
     lines.append(f"  - Tools: {tool_count} {tools_word} available")
-    lines.append(f"  - Import: from tools.{server_name} import <tool_name>")
+    lines.append(f"  - Import: from tools.{server_module_name(server_name)} import <tool_name>")
     lines.append(f"  - Documentation: tools/docs/{server_name}/*.md")
 
     return lines
@@ -144,7 +146,7 @@ def _format_server_detailed(server_name: str, tools: list, config: Any) -> list:
     if config and config.instruction:
         lines.append(f"  Instructions: {config.instruction}")
 
-    lines.append(f"  Module: tools/{server_name}.py")
+    lines.append(f"  Module: tools/{server_module_name(server_name)}.py")
     lines.append("  Available tools:")
 
     for tool in tools:
@@ -216,9 +218,9 @@ def _format_tool_summary_brief(
         if config and config.instruction:
             lines.append(f"  Instructions: {config.instruction}")
 
-        lines.append(f"  - Module: tools/{server_name}.py")
+        lines.append(f"  - Module: tools/{server_module_name(server_name)}.py")
         lines.append(f"  - Tools: {tool_count} {tools_word} available")
-        lines.append(f"  - Import: from tools.{server_name} import <tool_name>")
+        lines.append(f"  - Import: from tools.{server_module_name(server_name)} import <tool_name>")
         lines.append(f"  - Documentation: tools/docs/{server_name}/*.md")
 
     if not lines:
@@ -261,7 +263,7 @@ def _format_tool_summary_detailed(
         if config and config.instruction:
             lines.append(f"  Instructions: {config.instruction}")
 
-        lines.append(f"  Module: tools/{server_name}.py")
+        lines.append(f"  Module: tools/{server_module_name(server_name)}.py")
         lines.append("  Available tools:")
 
         for tool in tools:

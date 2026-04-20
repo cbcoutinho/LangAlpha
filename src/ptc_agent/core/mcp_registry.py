@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from collections.abc import Awaitable, Callable
 from types import TracebackType
 from typing import Any
 
@@ -12,6 +13,11 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 
 from ptc_agent.config.core import CoreConfig, MCPServerConfig
+
+# Async callable that resolves a fresh access token for a given MCP server
+# name, or returns None if the current user has not connected that server.
+# Used to keep OAuth token lookup out of the ptc_agent layer.
+TokenProvider = Callable[[str], Awaitable[str | None]]
 
 logger = structlog.get_logger(__name__)
 
@@ -128,13 +134,19 @@ class MCPServerConnector:
     stdio_client and ClientSession contexts alive.
     """
 
-    def __init__(self, config: MCPServerConfig) -> None:
+    def __init__(
+        self,
+        config: MCPServerConfig,
+        token_provider: TokenProvider | None = None,
+    ) -> None:
         """Initialize server connector.
 
         Args:
             config: Server configuration
+            token_provider: Resolves a bearer token for OAuth-gated servers.
         """
         self.config = config
+        self.token_provider = token_provider
         self.session: ClientSession | None = None
         self.tools: list[MCPToolInfo] = []
 
@@ -226,6 +238,89 @@ class MCPServerConnector:
 
         return expanded_url
 
+    async def _auth_headers(self) -> dict[str, str]:
+        """Build request headers, injecting a Bearer token for OAuth servers.
+
+        Returns an empty dict when the server has no oauth config or the
+        current user has no stored token.
+        """
+        if not self.config.oauth or not self.token_provider:
+            return {}
+        try:
+            token = await self.token_provider(self.config.name)
+        except Exception as e:
+            logger.warning(
+                "Token provider raised",
+                server=self.config.name,
+                error=str(e),
+            )
+            return {}
+        if not token:
+            return {}
+        return {"Authorization": f"Bearer {token}"}
+
+    async def _http_headers(self) -> dict[str, str]:
+        """Build the full outbound header set for a Streamable HTTP call."""
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        headers.update(await self._auth_headers())
+        if getattr(self, "_mcp_session_id", None):
+            headers["Mcp-Session-Id"] = self._mcp_session_id
+        return headers
+
+    @staticmethod
+    def _parse_rpc_response(response: httpx.Response) -> dict[str, Any]:
+        """Decode a JSON-RPC response body, supporting SSE-framed replies.
+
+        Streamable HTTP servers may answer with ``text/event-stream`` (one
+        ``data:`` event carrying the JSON) instead of ``application/json``.
+        """
+        ctype = response.headers.get("content-type", "")
+        if ctype.startswith("text/event-stream"):
+            import json as _json
+            for line in response.text.splitlines():
+                if line.startswith("data:"):
+                    return _json.loads(line[5:].strip())
+            raise RuntimeError("SSE response contained no data event")
+        return response.json()
+
+    async def _initialize_http(self) -> None:
+        """Perform the Streamable HTTP initialize handshake.
+
+        Captures the ``Mcp-Session-Id`` response header (required by
+        spec-compliant servers like FastMCP). A server that doesn't emit
+        the header is treated as stateless and no session id is tracked.
+        """
+        self._message_id += 1
+        request = {
+            "jsonrpc": "2.0",
+            "id": self._message_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "langalpha-ptc", "version": "1.0.0"},
+            },
+        }
+        headers = await self._http_headers()
+        response = await self._http_client.post(
+            self._http_url, json=request, headers=headers
+        )
+        response.raise_for_status()
+        session_id = response.headers.get("mcp-session-id") or response.headers.get(
+            "Mcp-Session-Id"
+        )
+        if session_id:
+            self._mcp_session_id = session_id
+
+        # Spec requires the client to follow up with notifications/initialized
+        notif = {"jsonrpc": "2.0", "method": "notifications/initialized"}
+        await self._http_client.post(
+            self._http_url, json=notif, headers=await self._http_headers()
+        )
+
     async def __aenter__(self) -> "MCPServerConnector":
         """Enter async context manager - start connection task.
 
@@ -273,8 +368,28 @@ class MCPServerConnector:
                 self._http_url = url
                 self._http_client = httpx.AsyncClient(timeout=60.0)
                 self._message_id = 0
+                self._mcp_session_id: str | None = None
 
-                # Discover tools via HTTP
+                # OAuth-gated server with no stored token for the current user —
+                # skip discovery silently. The server shows up as 0 tools, the
+                # user just needs to connect via /settings/mcp.
+                if self.config.oauth is not None:
+                    headers = await self._auth_headers()
+                    if not headers:
+                        logger.info(
+                            "Skipping MCP discovery — user has not connected",
+                            server=self.config.name,
+                        )
+                        self.tools = []
+                        self._ready.set()
+                        await self._disconnect_event.wait()
+                        await self._http_client.aclose()
+                        return
+
+                # Streamable HTTP: initialize handshake → capture session id,
+                # then discover tools. Servers that don't enforce sessions
+                # (e.g. Alphavantage) simply omit the Mcp-Session-Id header.
+                await self._initialize_http()
                 await self._discover_tools_http()
 
                 logger.debug(
@@ -426,10 +541,10 @@ class MCPServerConnector:
             response = await self._http_client.post(
                 self._http_url,
                 json=request,
-                headers={"Content-Type": "application/json"}
+                headers=await self._http_headers(),
             )
             response.raise_for_status()
-            result = response.json()
+            result = self._parse_rpc_response(response)
 
             if "error" in result:
                 msg = f"MCP error: {result['error']}"
@@ -486,10 +601,10 @@ class MCPServerConnector:
         response = await self._http_client.post(
             self._http_url,
             json=request,
-            headers={"Content-Type": "application/json"}
+            headers=await self._http_headers(),
         )
         response.raise_for_status()
-        result = response.json()
+        result = self._parse_rpc_response(response)
 
         if "error" in result:
             msg = f"MCP tool call failed: {result['error']}"
@@ -639,13 +754,20 @@ class MCPServerConnector:
 class MCPRegistry:
     """Registry of all configured MCP servers."""
 
-    def __init__(self, config: CoreConfig) -> None:
+    def __init__(
+        self,
+        config: CoreConfig,
+        token_provider: TokenProvider | None = None,
+    ) -> None:
         """Initialize MCP registry.
 
         Args:
             config: Application configuration
+            token_provider: Resolves a bearer token for OAuth-gated servers.
+                Called per-server by the connectors at discovery/call time.
         """
         self.config = config
+        self.token_provider = token_provider
         self.connectors: dict[str, MCPServerConnector] = {}
 
         logger.debug("Initialized MCPRegistry")
@@ -675,7 +797,10 @@ class MCPRegistry:
 
         # Create connectors for enabled servers only
         for server_config in enabled_servers:
-            connector = MCPServerConnector(server_config)
+            connector = MCPServerConnector(
+                server_config,
+                token_provider=self.token_provider,
+            )
             self.connectors[server_config.name] = connector
 
         # Enter all connector contexts in parallel using proper async with pattern

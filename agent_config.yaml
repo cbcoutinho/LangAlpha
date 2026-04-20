@@ -178,6 +178,23 @@ mcp:
       transport: "http"
       url: "https://mcp.alphavantage.co/mcp?apikey=${ALPHA_VANTAGE_API_KEY}"
 
+    # OAuth-gated MCP server (authorization code + PKCE). Per-user tokens are
+    # obtained via /api/v1/oauth/mcp/{name}/initiate and stored encrypted.
+    - name: "trading-analytics"
+      enabled: true
+      description: "Trading analytics MCP server (Cognito-protected)"
+      instruction: "Use for trading system state and order placement. Requires each user to connect via OAuth."
+      tool_exposure_mode: "detailed"
+      transport: "http"
+      url: "https://dev.room78.coutinho.io/mcp"
+      oauth:
+        client_id_env: "TRADING_ANALYTICS_MCP_CLIENT_ID"
+        client_secret_env: "TRADING_ANALYTICS_MCP_CLIENT_SECRET"
+        scopes:
+          - "compute/state.read"
+          #- "compute/orders.place"
+          - "openid"
+
   # Tool discovery settings
   tool_discovery_enabled: true
   lazy_load: true # Load tools on-demand

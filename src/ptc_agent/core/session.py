@@ -8,10 +8,32 @@ import structlog
 
 from ptc_agent.config.core import CoreConfig
 
-from .mcp_registry import MCPRegistry
+from .mcp_registry import MCPRegistry, TokenProvider
 from .sandbox import PTCSandbox
 
 logger = structlog.get_logger(__name__)
+
+
+def _resolve_mcp_token_provider(
+    config: CoreConfig,
+    user_id: str | None,
+    explicit: TokenProvider | None,
+) -> TokenProvider | None:
+    """Return a token provider for OAuth-gated MCP servers.
+
+    Precedence: an explicitly-passed provider wins. Otherwise try to build
+    one from the server-side OAuth helper via a lazy import so ``ptc_agent``
+    stays usable without ``src.server`` present.
+    """
+    if explicit is not None:
+        return explicit
+    if user_id is None:
+        return None
+    try:
+        from src.server.services.mcp_oauth import build_token_provider
+    except ImportError:
+        return None
+    return build_token_provider(user_id, list(config.mcp.servers))
 
 
 class Session:
@@ -64,6 +86,7 @@ class Session:
         sandbox_tokens: dict | None = None,
         user_id: str | None = None,
         workspace_id: str | None = None,
+        mcp_token_provider: TokenProvider | None = None,
     ) -> None:
         """Initialize the session (connect MCP servers and setup sandbox).
 
@@ -72,6 +95,9 @@ class Session:
             sandbox_tokens: Optional scoped OAuth2 tokens for sandbox ginlix-data access
             user_id: User ID for token tracking in manifest.
             workspace_id: Workspace ID for token tracking in manifest.
+            mcp_token_provider: Async callable resolving per-server OAuth
+                access tokens for OAuth-gated MCP servers. Server-side
+                concern; ``ptc_agent`` only invokes it.
         """
         if self._initialized:
             logger.warning(
@@ -85,8 +111,13 @@ class Session:
             reconnecting=sandbox_id is not None,
         )
 
-        # Initialize MCP registry
-        self.mcp_registry = MCPRegistry(self.config)
+        # Initialize MCP registry — the token provider (if supplied, or
+        # resolved from the server OAuth helper) is used lazily by OAuth-gated
+        # connectors at discovery/call time.
+        provider = _resolve_mcp_token_provider(
+            self.config, user_id, mcp_token_provider
+        )
+        self.mcp_registry = MCPRegistry(self.config, token_provider=provider)
 
         if sandbox_id:
             # RECONNECT MODE: Run MCP connections and sandbox start in parallel
@@ -150,7 +181,12 @@ class Session:
 
         logger.debug("Session initialized", conversation_id=self.conversation_id)
 
-    async def initialize_lazy(self, sandbox_id: str) -> None:
+    async def initialize_lazy(
+        self,
+        sandbox_id: str,
+        user_id: str | None = None,
+        mcp_token_provider: TokenProvider | None = None,
+    ) -> None:
         """Initialize session with lazy sandbox startup.
 
         MCP registry connects immediately, sandbox starts in background.
@@ -158,6 +194,8 @@ class Session:
 
         Args:
             sandbox_id: Existing sandbox ID to reconnect to
+            user_id: Current user (needed for OAuth-gated MCP servers)
+            mcp_token_provider: See ``initialize``.
         """
         if self._initialized:
             logger.warning(
@@ -181,7 +219,10 @@ class Session:
 
         # Initialize MCP registry (required for system prompt) — runs in
         # parallel with the Daytona sandbox start above.
-        self.mcp_registry = MCPRegistry(self.config)
+        provider = _resolve_mcp_token_provider(
+            self.config, user_id, mcp_token_provider
+        )
+        self.mcp_registry = MCPRegistry(self.config, token_provider=provider)
         await self.mcp_registry.connect_all()
         mcp_ms = (time.time() - _t0) * 1000
 

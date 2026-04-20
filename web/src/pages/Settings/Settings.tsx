@@ -1328,6 +1328,45 @@ function Settings() {
                     </div>
                   )}
                 </div>
+
+                {/* MCP Servers link card */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  data-testid="mcp-servers-link"
+                  className="rounded-lg px-4 py-3 mt-2 cursor-pointer transition-colors"
+                  style={{
+                    backgroundColor: 'var(--color-bg-card)',
+                    border: '1px solid var(--color-border-muted)',
+                  }}
+                  onClick={() => navigate('/settings/mcp')}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      navigate('/settings/mcp');
+                    }
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-4">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className="h-8 w-8 rounded-md flex items-center justify-center"
+                        style={{ backgroundColor: 'var(--color-accent-soft)' }}
+                      >
+                        <Link2 className="h-4 w-4" style={{ color: 'var(--color-accent-primary)' }} />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium" style={{ color: 'var(--color-text-primary)' }}>
+                          {t('settings.mcpServersTitle', 'MCP Servers')}
+                        </div>
+                        <div className="text-xs mt-0.5" style={{ color: 'var(--color-text-tertiary)' }}>
+                          {t('settings.mcpServersDesc', 'Connect OAuth-protected MCP servers so the agent can call them on your behalf.')}
+                        </div>
+                      </div>
+                    </div>
+                    <ExternalLink className="h-4 w-4 shrink-0" style={{ color: 'var(--color-text-tertiary)' }} />
+                  </div>
+                </div>
               </div>
 
               {/* Manage providers */}

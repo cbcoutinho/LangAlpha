@@ -532,6 +532,43 @@ export async function disconnectClaudeOAuth(): Promise<Record<string, unknown>> 
   return data;
 }
 
+// --- MCP OAuth (Authorization Code + PKCE, per-server) ---
+
+export interface MCPServerSummary {
+  name: string;
+  description: string;
+  scopes: string[];
+  connected: boolean;
+  email: string | null;
+}
+
+/**
+ * List OAuth-gated MCP servers and the user's connection status for each.
+ * GET /api/v1/mcp/servers
+ */
+export async function listMCPServers(): Promise<{ servers: MCPServerSummary[] }> {
+  const { data } = await api.get('/api/v1/mcp/servers');
+  return data;
+}
+
+/**
+ * Initiate MCP OAuth flow for a server — returns { authorize_url }.
+ * POST /api/v1/oauth/mcp/{server}/initiate
+ */
+export async function initiateMCPOAuth(server: string): Promise<{ authorize_url: string }> {
+  const { data } = await api.post(`/api/v1/oauth/mcp/${encodeURIComponent(server)}/initiate`);
+  return data;
+}
+
+/**
+ * Disconnect an MCP OAuth server — revoke + delete tokens.
+ * DELETE /api/v1/oauth/mcp/{server}
+ */
+export async function disconnectMCPServer(server: string): Promise<{ success: boolean }> {
+  const { data } = await api.delete(`/api/v1/oauth/mcp/${encodeURIComponent(server)}`);
+  return data;
+}
+
 // --- News feed ---
 
 /**

@@ -12,6 +12,17 @@ from .mcp_registry import MCPToolInfo
 logger = structlog.get_logger(__name__)
 
 
+def server_module_name(server_name: str) -> str:
+    """Return a Python-safe module name for an MCP server.
+
+    MCP server names commonly use hyphens (e.g. ``trading-analytics``),
+    but Python module names can't contain them. Sanitize to underscores
+    while preserving the original ``server_name`` as the lookup key in
+    ``_SERVER_CONFIGS`` and the MCP protocol.
+    """
+    return server_name.replace("-", "_").replace(".", "_")
+
+
 class ToolFunctionGenerator:
     """Generates Python function code from MCP tool schemas."""
 
@@ -391,11 +402,14 @@ except ImportError:
     }},
 """
             elif server.transport == "http":
-                # HTTP transport - use URL
+                # HTTP transport - use URL. Mark OAuth-gated servers so the
+                # sandbox wrapper knows to attach a Bearer token.
                 url = server.url or ""
+                auth_flag = "True" if getattr(server, "oauth", None) is not None else "False"
                 servers_dict += f"""    \"{server.name}\": {{
         \"transport\": \"http\",
         \"url\": {url!r},
+        \"auth\": {auth_flag},
     }},
 """
             else:
@@ -469,6 +483,7 @@ _message_id_lock = threading.Lock()
 
 # Global registry for SSE sessions
 _sse_sessions: dict[str, bool] = {{}}  # server_name -> initialized
+_mcp_session_ids: dict[str, str] = {{}}  # server_name -> Streamable HTTP session id
 
 # MCP server configurations
 _SERVER_CONFIGS = {servers_dict}
@@ -480,6 +495,58 @@ def _get_next_message_id() -> int:
     with _message_id_lock:
         _message_id_counter += 1
         return _message_id_counter
+
+
+# Path where the backend writes per-server OAuth access tokens before each
+# session. Read fresh on every call so token rotations land without a sandbox
+# restart.
+_MCP_TOKENS_PATH = "/home/workspace/.agents/mcp/tokens.json"
+
+
+def _mcp_auth_headers(server_name: str) -> dict:
+    """Return an Authorization header for OAuth-gated servers, else empty."""
+    config = _SERVER_CONFIGS.get(server_name, {{}})
+    if not config.get("auth"):
+        return {{}}
+    try:
+        with open(_MCP_TOKENS_PATH) as f:
+            tokens = json.load(f)
+    except FileNotFoundError:
+        return {{}}
+    except Exception:
+        return {{}}
+    token = tokens.get(server_name)
+    if not token:
+        return {{}}
+    return {{"Authorization": f"Bearer {{token}}"}}
+
+
+def _mcp_http_headers(server_name: str) -> dict:
+    """Build the outbound header set for a Streamable HTTP call."""
+    headers = {{
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }}
+    headers.update(_mcp_auth_headers(server_name))
+    sid = _mcp_session_ids.get(server_name)
+    if sid:
+        headers["Mcp-Session-Id"] = sid
+    return headers
+
+
+def _parse_rpc_response(response) -> dict:
+    """Decode a JSON-RPC response body, supporting SSE-framed replies.
+
+    FastMCP-style Streamable HTTP servers answer with ``text/event-stream``
+    carrying a single ``data:`` event containing the JSON-RPC payload.
+    """
+    ctype = response.headers.get("content-type", "")
+    if ctype.startswith("text/event-stream"):
+        for line in response.text.splitlines():
+            if line.startswith("data:"):
+                return json.loads(line[5:].strip())
+        raise RuntimeError("SSE response contained no data event")
+    return response.json()
 
 
 def _start_mcp_server(server_name: str) -> subprocess.Popen:
@@ -619,7 +686,7 @@ def _initialize_sse_server(server_name: str) -> None:
         "id": _get_next_message_id(),
         "method": "initialize",
         "params": {{
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": "2025-06-18",
             "capabilities": {{}},
             "clientInfo": {{
                 "name": "open-ptc-client",
@@ -630,20 +697,26 @@ def _initialize_sse_server(server_name: str) -> None:
 
     try:
         with httpx.Client(timeout=30.0) as client:
-            response = client.post(url, json=init_request)
+            response = client.post(
+                url, json=init_request, headers=_mcp_http_headers(server_name)
+            )
             response.raise_for_status()
-            result = response.json()
+            # Capture Streamable HTTP session id if server provided one
+            sid = response.headers.get("mcp-session-id") or response.headers.get("Mcp-Session-Id")
+            if sid:
+                _mcp_session_ids[server_name] = sid
+            result = _parse_rpc_response(response)
 
             if "error" in result:
                 msg = f"MCP SSE initialization failed: {{result['error']}}"
                 raise RuntimeError(msg)
 
-            # Send initialized notification
+            # Send initialized notification (must include session id header)
             initialized_notif = {{
                 "jsonrpc": "2.0",
                 "method": "notifications/initialized"
             }}
-            client.post(url, json=initialized_notif)
+            client.post(url, json=initialized_notif, headers=_mcp_http_headers(server_name))
 
         _sse_sessions[server_name] = True
 
@@ -693,9 +766,9 @@ def _call_mcp_tool_sse(server_name: str, tool_name: str, arguments: dict[str, An
 
         # Send request via HTTP POST
         with httpx.Client(timeout=60.0) as client:
-            response = client.post(url, json=request)
+            response = client.post(url, json=request, headers=_mcp_http_headers(server_name))
             response.raise_for_status()
-            result = response.json()
+            result = _parse_rpc_response(response)
 
         # Check for errors
         if "error" in result:

@@ -19,6 +19,7 @@ from ptc_agent.config.core import (
     FilesystemConfig,
     LoggingConfig,
     MCPConfig,
+    MCPOAuthConfig,
     MCPServerConfig,
     SandboxConfig,
     SecurityConfig,
@@ -114,6 +115,27 @@ class TestMCPServerConfig:
         )
         assert cfg.command == "npx"
         assert len(cfg.args) == 2
+
+    def test_oauth_absent_by_default(self):
+        cfg = MCPServerConfig(name="test")
+        assert cfg.oauth is None
+
+    def test_oauth_nested_from_dict(self):
+        """Pydantic parses the nested oauth block from YAML-shaped dicts."""
+        cfg = MCPServerConfig(
+            name="trading",
+            transport="http",
+            url="https://example/mcp",
+            oauth={
+                "client_id_env": "X_ID",
+                "client_secret_env": "X_SECRET",
+                "scopes": ["a", "b"],
+            },
+        )
+        assert isinstance(cfg.oauth, MCPOAuthConfig)
+        assert cfg.oauth.client_id_env == "X_ID"
+        assert cfg.oauth.scopes == ["a", "b"]
+        assert cfg.oauth.issuer_url is None
 
 
 class TestMCPConfig:
